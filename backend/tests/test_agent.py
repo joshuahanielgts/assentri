@@ -695,3 +695,41 @@ async def test_claimed_change_with_pending_proposal_uses_pending_notice(
     assert result.answer == "A change is proposed but not applied; review and approve it to apply."
     assert result.cited_files == ["src/utils.py"]
     assert any("pending approval" in w for w in result.warnings)
+
+
+@pytest.mark.anyio
+async def test_agent_cites_source_file_directly_and_does_not_withhold(
+    tmp_path: Path,
+) -> None:
+    import shutil
+
+    fixture_src = Path(__file__).resolve().parent / "fixtures" / "sample_repo"
+    repo = tmp_path / "repo"
+    shutil.copytree(fixture_src, repo)
+
+    plan_json = json.dumps(
+        {"steps": [{"tool": "read_file", "args": {"rel_path": "src/app.py"}}]}
+    )
+    answer_json = json.dumps(
+        {
+            "answer": "src/app.py defines run_summary.",
+            "citations": [
+                {
+                    "path": "src/app.py",
+                    "claim": "src/app.py defines run_summary",
+                    "evidence_line": 6,
+                    "evidence_text": "def run_summary",
+                }
+            ],
+            "scope_note": "Read src/app.py.",
+        }
+    )
+    client = _make_fake_client([plan_json, answer_json])
+
+    result = await run_readonly_task(
+        repo, "What does src/app.py define?", client, _local_config()
+    )
+
+    assert result.answer == "src/app.py defines run_summary."
+    assert result.cited_files == ["src/app.py"]
+    assert not result.answer.startswith("Insufficient evidence:")

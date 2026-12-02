@@ -57,6 +57,7 @@ class Answer(BaseModel):
 PLANNER_SYSTEM_PROMPT = """You are a read-only code inspection planner.
 Given a user question about a local repository, decide which read-only tool calls to run (1 to 6 steps).
 For questions about project structure, modules, or implementation, do not stop at a single root listing: combine `list_dir`, `search`, and/or `read_file` on `README.md` or key source files so the answer has concrete line-level evidence.
+When the question asks about what a file or module contains or does, include a read_file step for each relevant source file, not only README.md.
 
 Available tools and their exact argument schemas:
 1. list_dir: {"rel_path": "."}
@@ -81,6 +82,7 @@ ANSWER_SYSTEM_PROMPT = """You are a read-only code analysis assistant.
 Answer the user's question using ONLY the tool outputs provided.
 Every claim must name its source (for example: "README.md documents X" or "src/app.py defines X").
 Each path the answer names must have its own citation in the citations list, citing that exact path. Do not cite README.md for claims about another file's contents unless README.md's text states that claim.
+For any claim about a file, the citation path MUST be that file. Quote evidence_text from that file's own read_file or search output. A README.md line may support a claim only if the claim is what README.md says.
 A claim must not state a fact about the project unless a citation directly supports that fact.
 Claims the evidence supports only through another document must be phrased as what that document says (for example: "README.md lists src/app.py as the entry point").
 List only the items the cited evidence shows. If the evidence may be incomplete, say so in scope_note.
