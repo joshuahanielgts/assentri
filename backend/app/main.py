@@ -3,17 +3,45 @@ from __future__ import annotations
 import logging
 from contextlib import asynccontextmanager
 
-from fastapi import Depends, FastAPI
+from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
+from pydantic import BaseModel, Field
 
+from app.agent import AgentResult, run_readonly_task
+from app.changes import (
+    ChangeNotFoundError,
+    ChangeStatus,
+    ChangeStore,
+    PendingChange,
+    get_change_store,
+)
 from app.config import ConfigurationError, Settings, get_settings
 from app.llm import create_llm_client, ping_llm
+from app.planner import PlannerError
+from app.repos import (
+    DuplicateRepoError,
+    InvalidRepoPathError,
+    RepoEntry,
+    RepoNotFoundError,
+    RepoRegistry,
+    get_repo_registry,
+)
 
 logger = logging.getLogger("assentri")
 
 
+def _configure_logging() -> None:
+    if not logging.getLogger().handlers:
+        logging.basicConfig(
+            level=logging.INFO,
+            format="%(asctime)s %(levelname)s [%(name)s] %(message)s",
+        )
+    logger.setLevel(logging.INFO)
+
+
 @asynccontextmanager
 async def lifespan(_: FastAPI):
+    _configure_logging()
     settings = get_settings()
     try:
         config = settings.resolve_llm_config()
@@ -99,3 +127,110 @@ async def llm_ping(settings: Settings = Depends(get_settings)) -> JSONResponse:
             "reply": reply,
         },
     )
+
+
+class RegisterRepoRequest(BaseModel):
+    path: str = Field(min_length=1)
+
+
+class CreateTaskRequest(BaseModel):
+    repo_id: str = Field(min_length=1)
+    question: str = Field(min_length=1)
+
+
+@app.post("/api/repos", response_model=RepoEntry)
+def register_repo(
+    body: RegisterRepoRequest,
+    registry: RepoRegistry = Depends(get_repo_registry),
+) -> RepoEntry:
+    """Validate and register a local repository directory."""
+    try:
+        return registry.register(body.path)
+    except InvalidRepoPathError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except DuplicateRepoError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+
+@app.get("/api/repos", response_model=list[RepoEntry])
+def list_repos(
+    registry: RepoRegistry = Depends(get_repo_registry),
+) -> list[RepoEntry]:
+    """List all registered repositories."""
+    return registry.list_repos()
+
+
+@app.post("/api/tasks", response_model=AgentResult)
+async def create_task(
+    body: CreateTaskRequest,
+    settings: Settings = Depends(get_settings),
+    registry: RepoRegistry = Depends(get_repo_registry),
+    change_store: ChangeStore = Depends(get_change_store),
+) -> AgentResult:
+    """Run a read-only question-answering task against a registered repository."""
+    try:
+        repo = registry.get(body.repo_id)
+    except RepoNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    try:
+        config = settings.resolve_llm_config()
+    except ConfigurationError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
+
+    client = create_llm_client(config)
+    try:
+        return await run_readonly_task(
+            repo_path=repo.path,
+            question=body.question,
+            client=client,
+            config=config,
+            repo_id=repo.id,
+            change_store=change_store,
+        )
+    except PlannerError as exc:
+        logger.error("Task failed for repo_id=%s: %s", body.repo_id, exc)
+        raise HTTPException(status_code=502, detail=str(exc)) from exc
+    finally:
+        await client.close()
+
+
+@app.get("/api/changes", response_model=list[PendingChange])
+def list_changes(
+    status: ChangeStatus | None = Query(default=None),
+    change_store: ChangeStore = Depends(get_change_store),
+) -> list[PendingChange]:
+    """List pending/approved/rejected diff proposals."""
+    return change_store.list(status=status)
+
+
+@app.post("/api/changes/{change_id}/approve", response_model=PendingChange)
+def approve_change(
+    change_id: str,
+    change_store: ChangeStore = Depends(get_change_store),
+) -> PendingChange:
+    """Approve a pending change without applying it to disk."""
+    try:
+        record = change_store.set_status(change_id, "approved")
+    except ChangeNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    logger.info("Change approved id=%s", record.id)
+    return record
+
+
+@app.post("/api/changes/{change_id}/reject", response_model=PendingChange)
+def reject_change(
+    change_id: str,
+    change_store: ChangeStore = Depends(get_change_store),
+) -> PendingChange:
+    """Reject a pending change."""
+    try:
+        record = change_store.set_status(change_id, "rejected")
+    except ChangeNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    logger.info("Change rejected id=%s", record.id)
+    return record

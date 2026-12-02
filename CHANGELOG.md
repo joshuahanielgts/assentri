@@ -7,3 +7,33 @@ All notable changes to ASSENTRI will be documented in this file, with one entry 
 - Implemented backend configuration (`app/config.py`) supporting `local`, `anthropic`, `openai`, and `gemini` `LLM_PROFILE` settings via `pydantic-settings`.
 - Implemented OpenAI-compatible `AsyncOpenAI` client and ping helper (`app/llm.py`) and FastAPI endpoints `GET /api/health` and `GET /api/llm/ping` (`app/main.py`).
 - Scaffolded Vite + React + TypeScript + Tailwind CSS v4 frontend with `/api` proxy to `127.0.0.1:8000` showing backend status, active profile, and model.
+
+## Phase 1 — Read-only agent loop
+- Implemented `RepoTools` (`backend/app/tools.py`) with `list_dir`, `read_file`, and pure-Python `search`, strict repository-root path/symlink validation, binary rejection, line/byte/entry caps, and `files_touched` tracking.
+- Implemented persistent repository registry (`backend/app/repos.py`, stored at `backend/data/repos.json`) and FastAPI endpoints `POST /api/repos` and `GET /api/repos`.
+- Added shared `chat_completion` helper in `backend/app/llm.py` using the single `AsyncOpenAI` client, with profile-aware `response_format={"type": "json_object"}`.
+- Implemented Pydantic planner/answer models and single-retry structured JSON validation (`backend/app/planner.py`) plus the 4-step read-only agent loop (`backend/app/agent.py`) enforcing `files_touched` citation filtering in code.
+- Wired `POST /api/tasks` into `backend/app/main.py` (404 on unknown `repo_id`) while preserving `/api/health` and `/api/llm/ping`.
+- Added `backend/tests/fixtures/sample_repo/` and unit/API tests (`test_tools.py`, `test_repos.py`, `test_planner.py`, `test_agent.py`, `test_tasks_api.py`).
+- Corrective fixes applied:
+  - Replaced `Answer.cited_files` with `Answer.citations: list[Citation]` (`path`, `claim`, `evidence_line`, non-empty `evidence_text`) and verified in `agent.py` that `path` is in `files_touched`, `evidence_line` exists in tool output, and `evidence_text` appears verbatim on that line before deriving `cited_files` from surviving citations only.
+  - Added `ToolArgumentError` in `tools.py` rejecting degenerate `search` patterns (length `< 3` or matching the empty string) and updated the planner prompt accordingly.
+  - Added `INFO`-level logging for planner attempts and tool steps plus `planner_retries: int` on task responses, with expanded tests in `test_tools.py`, `test_planner.py`, `test_agent.py`, and `test_tasks_api.py`.
+  - Enforced insufficient-evidence fallback (`"Insufficient evidence: no claim could be verified against the files read."` with `cited_files == []` when all citations are dropped), single-line `evidence_text` checking against `"N: "`-stripped `read_file` lines, strict same-file matching when `evidence_line` is `None`, and `INFO`-level citation accept/drop logging.
+  - Added `Answer.scope_note` (defaulting to `"Scope limited to files read; the list may be incomplete."` when empty) and split `RepoTools.files_touched` into `files_read` (`read_file` content returned) and `files_observed` (`search` matches or `list_dir` entries), enforcing that `files_observed`-only citations match a `search` hit line and `cited_files ⊆ files_read ∪ files_observed`.
+- Exit test passed: `pytest` 33/33 green.
+
+### Known limitations (Phase 1)
+- Answers are checked for citation support, not completeness.
+- "Read" means `read_file` content; `search` and `list_dir` observations are tracked separately as `files_observed`.
+- Local 3B model may produce incomplete answers; `scope_note` states this.
+- The model may cite `README.md` for claims about other files; the unsupported-path check withholds such answers.
+
+## Phase 2 — Diff proposal and approval gate
+- Implemented SQLite-backed `ChangeStore` (`backend/app/changes.py`, stored at `backend/data/changes.db`) with `pending_changes` table and `create`, `list`, `get`, and pending-only `set_status` transitions.
+- Implemented unified diff validation (`backend/app/diffs.py`, `validate_unified_diff`) requiring `--- `, `+++ `, and `@@` hunk headers, matching target file path after stripping `a/` or `b/`, and a 200 KB size cap.
+- Added `RepoTools.sha256_of(rel_path)` (`backend/app/tools.py`) using path-validated byte hashing.
+- Extended `Answer` (`backend/app/planner.py`) with optional `ProposedChange` and wired proposal validation/storage into `agent.py` (recording warnings on invalid proposals and returning `proposed_change_id` without writing to the repository).
+- Added FastAPI endpoints `GET /api/changes`, `POST /api/changes/{id}/approve`, and `POST /api/changes/{id}/reject` (`backend/app/main.py`) with `404`/`409` handling and `INFO`-level lifecycle logging (`Change created`, `Change approved`, `Change rejected`).
+- Added Phase 2 unit and API tests (`test_changes.py`, `test_diffs.py`, `test_changes_api.py`, plus `test_agent.py` and `test_tools.py` additions).
+- Exit test passed: `pytest` 46/46 green; target repo files verified byte-identical after approve/reject.
