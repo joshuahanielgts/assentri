@@ -16,5 +16,6 @@ frontend/dist/
 *.sqlite
 *.sqlite3
 backend/data/
+.assentri/
 *.log
 .DS_Store

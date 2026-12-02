@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from app.changes import ChangeStore, get_change_store
 from app.main import app
+from app.repos import RepoRegistry, get_repo_registry
 
 
 def _sha256_bytes(path: Path) -> str:
@@ -38,7 +39,9 @@ def test_changes_api_404_409_and_does_not_modify_repo(
     c_approve = store.create("repo-1", "src/app.py", diff_text, original_hash)
     c_reject = store.create("repo-1", "src/app.py", diff_text, original_hash)
 
+    registry = RepoRegistry(tmp_path / "repos.json")
     app.dependency_overrides[get_change_store] = lambda: store
+    app.dependency_overrides[get_repo_registry] = lambda: registry
     try:
         client = TestClient(app)
 
@@ -52,7 +55,8 @@ def test_changes_api_404_409_and_does_not_modify_repo(
         with caplog.at_level(logging.INFO, logger="assentri"):
             app_res = client.post(f"/api/changes/{c_approve.id}/approve")
             assert app_res.status_code == 200
-            assert app_res.json()["status"] == "approved"
+            assert app_res.json()["change"]["status"] == "approved"
+            assert app_res.json()["applied"] is False
 
             # Second transition returns 409
             assert client.post(f"/api/changes/{c_approve.id}/approve").status_code == 409

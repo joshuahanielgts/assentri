@@ -631,3 +631,67 @@ async def test_claimed_change_without_proposal_is_withheld(tmp_path: Path) -> No
     assert result.answer == "No change was proposed: the model did not return a valid diff."
     assert result.cited_files == []
     assert any("Answer claimed a change without a stored proposal." in w for w in result.warnings)
+
+
+@pytest.mark.anyio
+async def test_claimed_change_with_pending_proposal_uses_pending_notice(
+    tmp_path: Path,
+) -> None:
+    import hashlib
+    from app.changes import ChangeStore
+
+    repo = tmp_path / "repo"
+    (repo / "src").mkdir(parents=True)
+    utils = repo / "src" / "utils.py"
+    utils.write_text(
+        '"""Utility helpers."""\n\n\ndef add_numbers(values: list[int]) -> int:\n'
+        '    """Return the integer sum of values."""\n    return sum(values)\n',
+        encoding="utf-8",
+    )
+    diff_text = (
+        "--- a/src/utils.py\n"
+        "+++ b/src/utils.py\n"
+        "@@ -4,3 +4,3 @@\n"
+        " def add_numbers(values: list[int]) -> int:\n"
+        '     """Return the integer sum of values."""\n'
+        "-    return sum(values)\n"
+        "+    return int(sum(values))\n"
+    )
+    plan_json = json.dumps(
+        {"steps": [{"tool": "read_file", "args": {"rel_path": "src/utils.py"}}]}
+    )
+    answer_json = json.dumps(
+        {
+            "answer": "add_numbers has been updated to cast the sum.",
+            "citations": [
+                {
+                    "path": "src/utils.py",
+                    "claim": "src/utils.py defines add_numbers",
+                    "evidence_line": 4,
+                    "evidence_text": "def add_numbers",
+                }
+            ],
+            "scope_note": "Read src/utils.py.",
+            "proposed_change": {
+                "file": "src/utils.py",
+                "diff": diff_text,
+            },
+        }
+    )
+    client = _make_fake_client([plan_json, answer_json])
+    store = ChangeStore(tmp_path / "changes.db")
+
+    result = await run_readonly_task(
+        repo,
+        "Cast return value to int",
+        client,
+        _local_config(),
+        repo_id="repo-1",
+        change_store=store,
+    )
+
+    assert result.proposed_change_id is not None
+    assert store.get(result.proposed_change_id).base_sha256 == hashlib.sha256(utils.read_bytes()).hexdigest()
+    assert result.answer == "A change is proposed but not applied; review and approve it to apply."
+    assert result.cited_files == ["src/utils.py"]
+    assert any("pending approval" in w for w in result.warnings)

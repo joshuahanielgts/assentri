@@ -209,6 +209,13 @@ class RepoTools:
             "content": "\n".join(selected_lines),
         }
 
+    def resolve_existing_file(self, rel_path: str) -> tuple[Path, str]:
+        """Validate rel_path against repo root and return (resolved_path, norm_rel_posix)."""
+        target = self._resolve_safe_path(rel_path, must_exist=True)
+        if not target.is_file():
+            raise ToolError(f"Not a regular file: {rel_path}")
+        return target, self._to_rel_posix(target)
+
     def sha256_of(self, rel_path: str) -> str:
         """Compute the SHA-256 hex digest of a file inside the repository root."""
         target = self._resolve_safe_path(rel_path, must_exist=True)

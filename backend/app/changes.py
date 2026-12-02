@@ -135,21 +135,26 @@ class ChangeStore:
         self,
         change_id: str,
         status: Literal["approved", "rejected"],
+        *,
+        allow_rollback: bool = False,
     ) -> PendingChange:
-        """Transition a pending change to 'approved' or 'rejected'."""
+        """Transition a pending change to 'approved' or 'rejected' (or approved -> rejected on rollback)."""
         if status not in ("approved", "rejected"):
             raise ValueError(f"Target status must be 'approved' or 'rejected', got: {status}")
 
         now = _utc_now_iso()
+        allowed_from = ("pending", "approved") if (allow_rollback and status == "rejected") else ("pending",)
+        placeholders = ", ".join("?" for _ in allowed_from)
+
         with closing(self._connect()) as conn:
             with conn:
                 cursor = conn.execute(
-                    """
+                    f"""
                     UPDATE pending_changes
                     SET status = ?, updated_at = ?
-                    WHERE id = ? AND status = 'pending'
+                    WHERE id = ? AND status IN ({placeholders})
                     """,
-                    (status, now, change_id),
+                    (status, now, change_id, *allowed_from),
                 )
                 updated_rows = cursor.rowcount
 

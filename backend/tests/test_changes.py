@@ -45,3 +45,20 @@ def test_change_store_transitions_and_rejects_second_transition(tmp_path: Path) 
 
     with pytest.raises(ChangeNotFoundError):
         store.set_status("unknown-id", "approved")
+
+
+def test_change_store_rollback_transition_only_when_allowed(tmp_path: Path) -> None:
+    store = ChangeStore(tmp_path / "changes.db")
+    c1 = store.create("repo1", "a.py", "--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-1\n+2\n", "sha1")
+
+    approved = store.set_status(c1.id, "approved")
+    assert approved.status == "approved"
+
+    with pytest.raises(ValueError, match="not pending"):
+        store.set_status(c1.id, "rejected")
+
+    rolled_back = store.set_status(c1.id, "rejected", allow_rollback=True)
+    assert rolled_back.status == "rejected"
+
+    with pytest.raises(ValueError, match="not pending"):
+        store.set_status(c1.id, "approved", allow_rollback=True)

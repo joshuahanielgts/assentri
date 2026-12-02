@@ -37,3 +37,11 @@ All notable changes to ASSENTRI will be documented in this file, with one entry 
 - Added FastAPI endpoints `GET /api/changes`, `POST /api/changes/{id}/approve`, and `POST /api/changes/{id}/reject` (`backend/app/main.py`) with `404`/`409` handling and `INFO`-level lifecycle logging (`Change created`, `Change approved`, `Change rejected`).
 - Added Phase 2 unit and API tests (`test_changes.py`, `test_diffs.py`, `test_changes_api.py`, plus `test_agent.py` and `test_tools.py` additions).
 - Exit test passed: `pytest` 46/46 green; target repo files verified byte-identical after approve/reject.
+
+## Phase 3 — Safe apply and verification
+- Added unified-diff hunk parsing and base validation (`parse_hunks`, `validate_hunks_against_base`, `Hunk`) in `backend/app/diffs.py`.
+- Implemented atomic change application (`backend/app/apply.py`: `apply_change`, `restore_backup`, `StaleBaseError`) with `RepoTools` path validation, SHA-256 stale-base check, UTF-8 decoding, `.assentri/backup/<change_id>/<rel_path>` backup, temp-file + `os.replace` write, and automatic restore on failure. Target repositories should ignore `.assentri/` in `.gitignore` (added to root `.gitignore`).
+- Implemented allowlisted verification runner (`backend/app/verify.py`: `ALLOWED_COMMANDS = {"pytest": ["python", "-m", "pytest", "-q"]}`, `run_verification`) using `subprocess.run(..., shell=False)` with timeout enforcement and 20 KB output truncation.
+- Wired `POST /api/changes/{id}/approve` in `backend/app/main.py` to apply approved diffs, run `pytest` verification, roll back and transition `approved -> rejected` (`allow_rollback=True` in `ChangeStore.set_status`) when verification fails, and log `Change applied`, `Verification`, and `Change rolled back` at `INFO`.
+- Updated `agent.py` to replace action-claiming prose with `"A change is proposed but not applied; review and approve it to apply."` when a proposal is pending.
+- Added Phase 3 tests (`test_diffs_hunks.py`, `test_apply.py`, `test_verify.py`, `test_approval_flow.py`, plus `test_changes.py`, `test_agent.py`, and `test_changes_api.py` updates).

@@ -2,12 +2,14 @@ from __future__ import annotations
 
 import logging
 from contextlib import asynccontextmanager
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, HTTPException, Query
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, Field
 
 from app.agent import AgentResult, run_readonly_task
+from app.apply import StaleBaseError, apply_change, restore_backup
 from app.changes import (
     ChangeNotFoundError,
     ChangeStatus,
@@ -16,6 +18,7 @@ from app.changes import (
     get_change_store,
 )
 from app.config import ConfigurationError, Settings, get_settings
+from app.diffs import DiffError
 from app.llm import create_llm_client, ping_llm
 from app.planner import PlannerError
 from app.repos import (
@@ -26,6 +29,8 @@ from app.repos import (
     RepoRegistry,
     get_repo_registry,
 )
+from app.tools import ToolError
+from app.verify import VerifyResult, run_verification
 
 logger = logging.getLogger("assentri")
 
@@ -204,12 +209,21 @@ def list_changes(
     return change_store.list(status=status)
 
 
-@app.post("/api/changes/{change_id}/approve", response_model=PendingChange)
+class ApproveResponse(BaseModel):
+    change: PendingChange
+    applied: bool
+    verification: VerifyResult | None = None
+    rolled_back: bool
+    error: str | None = None
+
+
+@app.post("/api/changes/{change_id}/approve", response_model=ApproveResponse)
 def approve_change(
     change_id: str,
     change_store: ChangeStore = Depends(get_change_store),
-) -> PendingChange:
-    """Approve a pending change without applying it to disk."""
+    registry: RepoRegistry = Depends(get_repo_registry),
+) -> ApproveResponse:
+    """Approve a pending change, apply it atomically, and run pytest verification."""
     try:
         record = change_store.set_status(change_id, "approved")
     except ChangeNotFoundError as exc:
@@ -217,7 +231,52 @@ def approve_change(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     logger.info("Change approved id=%s", record.id)
-    return record
+
+    try:
+        repo = registry.get(record.repo_id)
+        repo_root = Path(repo.path)
+        apply_res = apply_change(
+            repo_root,
+            record.file,
+            record.diff,
+            record.base_sha256,
+            change_id=record.id,
+        )
+    except (RepoNotFoundError, ToolError, StaleBaseError, DiffError, OSError) as exc:
+        return ApproveResponse(
+            change=record,
+            applied=False,
+            verification=None,
+            rolled_back=False,
+            error=str(exc),
+        )
+
+    logger.info("Change applied id=%s file=%s", record.id, record.file)
+    verification = run_verification(repo_root, "pytest")
+    logger.info("Verification id=%s returncode=%s", record.id, verification.returncode)
+
+    if verification.returncode != 0 or verification.timed_out:
+        restore_backup(repo_root, record.file, apply_res.backup_path)
+        record = change_store.set_status(record.id, "rejected", allow_rollback=True)
+        logger.info("Change rolled back id=%s", record.id)
+        return ApproveResponse(
+            change=record,
+            applied=True,
+            verification=verification,
+            rolled_back=True,
+            error=(
+                f"Verification failed (returncode={verification.returncode}, "
+                f"timed_out={verification.timed_out}); change rolled back."
+            ),
+        )
+
+    return ApproveResponse(
+        change=record,
+        applied=True,
+        verification=verification,
+        rolled_back=False,
+        error=None,
+    )
 
 
 @app.post("/api/changes/{change_id}/reject", response_model=PendingChange)

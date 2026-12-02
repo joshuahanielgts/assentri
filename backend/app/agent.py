@@ -341,10 +341,14 @@ async def run_readonly_task(
 
     ACTION_WORDS = ("added", "adds", "updated", "changed", "fixed", "applied", "has been", "were made", "was made")
     claims_action = any(w in raw_answer.answer.lower() for w in ACTION_WORDS)
-    if claims_action and proposed_change_id is None:
-        warnings.append("Answer claimed a change without a stored proposal.")
-        answer_text = "No change was proposed: the model did not return a valid diff."
-        cited_files = []
+    if claims_action:
+        if proposed_change_id is None:
+            warnings.append("Answer claimed a change without a stored proposal.")
+            answer_text = "No change was proposed: the model did not return a valid diff."
+            cited_files = []
+        else:
+            warnings.append("Answer claimed a change was applied while proposal is pending approval.")
+            answer_text = "A change is proposed but not applied; review and approve it to apply."
 
     return AgentResult(
         answer=answer_text,
