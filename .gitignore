@@ -19,3 +19,5 @@ backend/data/
 .assentri/
 *.log
 .DS_Store
+
+.agents/
