@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import logging
 import re
 from pathlib import Path
@@ -9,8 +10,9 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
 from app.changes import ChangeStore, get_change_store
-from app.config import ResolvedLLMConfig
+from app.config import ResolvedLLMConfig, get_settings
 from app.diffs import DiffError, validate_unified_diff
+from app.mcp_client import McpRepoTools
 from app.planner import (
     Citation,
     create_plan_with_retries,
@@ -161,7 +163,36 @@ async def run_readonly_task(
     change_store: ChangeStore | None = None,
 ) -> AgentResult:
     """Execute the 4-step read-only agent loop against a registered repository."""
-    tools = RepoTools(repo_path)
+    if get_settings().tools_backend == "mcp":
+        async with McpRepoTools(repo_path) as tools:
+            return await _execute_task_with_tools(
+                tools,
+                question=question,
+                client=client,
+                config=config,
+                repo_id=repo_id,
+                change_store=change_store,
+            )
+
+    return await _execute_task_with_tools(
+        RepoTools(repo_path),
+        question=question,
+        client=client,
+        config=config,
+        repo_id=repo_id,
+        change_store=change_store,
+    )
+
+
+async def _execute_task_with_tools(
+    tools: RepoTools | McpRepoTools,
+    *,
+    question: str,
+    client: AsyncOpenAI,
+    config: ResolvedLLMConfig,
+    repo_id: str | None,
+    change_store: ChangeStore | None,
+) -> AgentResult:
 
     # Step 1: Plan tool calls.
     plan, planner_retries = await create_plan_with_retries(
@@ -185,6 +216,8 @@ async def run_readonly_task(
         fn = dispatch[step.tool]
         try:
             output = fn(**step.args)
+            if inspect.isawaitable(output):
+                output = await output
         except (ToolError, TypeError, ValueError) as exc:
             error_msg = f"{step.tool} failed: {exc}"
             logger.info(
@@ -326,6 +359,8 @@ async def run_readonly_task(
         try:
             norm_file = _normalize_cited_path(proposal.file)
             base_sha256 = tools.sha256_of(norm_file)
+            if inspect.isawaitable(base_sha256):
+                base_sha256 = await base_sha256
             validate_unified_diff(proposal.diff, norm_file)
             store = change_store if change_store is not None else get_change_store()
             record = store.create(

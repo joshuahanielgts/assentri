@@ -45,3 +45,10 @@ All notable changes to ASSENTRI will be documented in this file, with one entry 
 - Wired `POST /api/changes/{id}/approve` in `backend/app/main.py` to apply approved diffs, run `pytest` verification, roll back and transition `approved -> rejected` (`allow_rollback=True` in `ChangeStore.set_status`) when verification fails, and log `Change applied`, `Verification`, and `Change rolled back` at `INFO`.
 - Updated `agent.py` to replace action-claiming prose with `"A change is proposed but not applied; review and approve it to apply."` when a proposal is pending.
 - Added Phase 3 tests (`test_diffs_hunks.py`, `test_apply.py`, `test_verify.py`, `test_approval_flow.py`, plus `test_changes.py`, `test_agent.py`, and `test_changes_api.py` updates).
+
+## Phase 4 — MCP migration
+- Added `mcp>=1.0.0,<2.0.0` (`mcp==1.30.0`, `FastMCP` v1 API) to `backend/pyproject.toml`.
+- Created `backend/app/mcp_server.py` exposing `FastMCP("assentri-fs")` over stdio (`list_dir`, `read_file`, `search`, `sha256_of`) delegating to `RepoTools`. Git MCP server is deferred.
+- Created `backend/app/mcp_client.py` (`McpRepoTools` async context manager over `stdio_client` + `ClientSession`) mirroring `RepoTools` return values, `files_read`/`files_observed`/`files_touched` tracking, and `INFO` logging (`MCP tool call name=<n> ok` / `error=<e>`).
+- Added `Settings.tools_backend` (`ASSENTRI_TOOLS_BACKEND`, `"inprocess"` or `"mcp"`) in `backend/app/config.py` and wired `McpRepoTools` selection into `backend/app/agent.py`.
+- Added `backend/tests/test_mcp.py` verifying parity with `RepoTools`, path traversal rejection over MCP, and agent execution under `ASSENTRI_TOOLS_BACKEND=mcp`.

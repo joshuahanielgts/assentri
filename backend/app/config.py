@@ -5,6 +5,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 
+from pydantic import AliasChoices, Field, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 BACKEND_DIR = Path(__file__).resolve().parent.parent
@@ -36,6 +37,20 @@ class Settings(BaseSettings):
     )
 
     llm_profile: str = "local"
+    tools_backend: str = Field(
+        default="inprocess",
+        validation_alias=AliasChoices("ASSENTRI_TOOLS_BACKEND", "TOOLS_BACKEND", "tools_backend"),
+    )
+
+    @field_validator("tools_backend")
+    @classmethod
+    def _validate_tools_backend(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if cleaned not in ("inprocess", "mcp"):
+            raise ValueError(
+                f"Unsupported tools_backend '{value}'. Expected 'inprocess' or 'mcp'."
+            )
+        return cleaned
 
     local_base_url: str = "http://localhost:11434/v1"
     local_model: str = "qwen2.5-coder:3b"
