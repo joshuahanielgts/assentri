@@ -6,11 +6,27 @@ from pathlib import Path
 
 import pytest
 
+from app.sandbox import build_docker_pytest_argv
 from app.verify import build_allowed_commands, run_verification
 
 
 def test_build_allowed_commands_uses_sys_executable() -> None:
     assert build_allowed_commands()["pytest"][0] == sys.executable
+
+
+def test_build_docker_pytest_argv_disables_network_and_uses_read_only(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    temp_copy = tmp_path / "copy"
+    repo.mkdir()
+    temp_copy.mkdir()
+
+    argv = build_docker_pytest_argv(repo, temp_copy)
+    assert argv[0] == "docker"
+    net_idx = argv.index("--network")
+    assert argv[net_idx + 1] == "none"
+    assert "--read-only" in argv
+    assert f"{repo.resolve()}:/repo:ro" in argv
+    assert f"{temp_copy.resolve()}:/work:rw" in argv
 
 
 def test_verify_unknown_command_key_raises_value_error(tmp_path: Path) -> None:

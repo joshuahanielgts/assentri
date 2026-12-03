@@ -5,6 +5,7 @@ from typing import Any
 from openai import AsyncOpenAI
 
 from app.config import ResolvedLLMConfig
+from app.cost import TokenUsage, extract_token_usage
 
 JSON_MODE_PROFILES: frozenset[str] = frozenset({"local", "openai", "gemini"})
 
@@ -27,7 +28,7 @@ def create_llm_client(config: ResolvedLLMConfig) -> AsyncOpenAI:
     )
 
 
-async def chat_completion(
+async def chat_completion_with_usage(
     client: AsyncOpenAI,
     config: ResolvedLLMConfig,
     messages: list[dict[str, str]],
@@ -35,8 +36,8 @@ async def chat_completion(
     json_mode: bool = False,
     max_tokens: int = 1024,
     temperature: float = 0.0,
-) -> str:
-    """Run a chat completion through the single OpenAI-compatible client."""
+) -> tuple[str, TokenUsage]:
+    """Run a chat completion and return trimmed content plus token usage."""
     kwargs: dict[str, Any] = {
         "model": config.model,
         "messages": messages,
@@ -58,7 +59,30 @@ async def chat_completion(
         raise LLMCallError(
             f"Empty response from model '{config.model}' using profile '{config.profile}'."
         )
-    return content.strip()
+    cleaned = content.strip()
+    usage = extract_token_usage(response, messages, cleaned)
+    return cleaned, usage
+
+
+async def chat_completion(
+    client: AsyncOpenAI,
+    config: ResolvedLLMConfig,
+    messages: list[dict[str, str]],
+    *,
+    json_mode: bool = False,
+    max_tokens: int = 1024,
+    temperature: float = 0.0,
+) -> str:
+    """Run a chat completion through the single OpenAI-compatible client."""
+    content, _ = await chat_completion_with_usage(
+        client,
+        config,
+        messages,
+        json_mode=json_mode,
+        max_tokens=max_tokens,
+        temperature=temperature,
+    )
+    return content
 
 
 async def ping_llm(client: AsyncOpenAI, config: ResolvedLLMConfig) -> str:

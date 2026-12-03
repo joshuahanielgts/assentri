@@ -9,14 +9,16 @@ from typing import Any, Literal
 from openai import AsyncOpenAI
 from pydantic import BaseModel, Field
 
+from app.audit import append_event
 from app.changes import ChangeStore, get_change_store
 from app.config import ResolvedLLMConfig, get_settings
+from app.cost import estimate_cost_usd
 from app.diffs import DiffError, validate_unified_diff
 from app.mcp_client import McpRepoTools
 from app.planner import (
     Citation,
-    create_plan_with_retries,
-    synthesize_answer_with_retries,
+    create_plan_with_usage,
+    synthesize_answer_with_usage,
 )
 from app.tools import RepoTools, ToolError
 
@@ -55,6 +57,9 @@ class AgentResult(BaseModel):
     steps: list[StepExecution] = Field(default_factory=list)
     planner_retries: int = 0
     proposed_change_id: str | None = None
+    prompt_tokens: int = 0
+    completion_tokens: int = 0
+    estimated_cost_usd: float = 0.0
 
 
 def _normalize_cited_path(raw_path: str) -> str:
@@ -195,7 +200,7 @@ async def _execute_task_with_tools(
 ) -> AgentResult:
 
     # Step 1: Plan tool calls.
-    plan, planner_retries = await create_plan_with_retries(
+    plan, planner_retries, plan_usage = await create_plan_with_usage(
         question=question,
         repo_name=tools.root.name,
         client=client,
@@ -228,6 +233,15 @@ async def _execute_task_with_tools(
                 step.args,
                 error_msg,
             )
+            append_event(
+                "tool_call",
+                {
+                    "tool": step.tool,
+                    "args": step.args,
+                    "status": "error",
+                    "error": error_msg,
+                },
+            )
             executed_steps.append(
                 StepExecution(
                     tool=step.tool,
@@ -246,6 +260,10 @@ async def _execute_task_with_tools(
             step.tool,
             step.args,
         )
+        append_event(
+            "tool_call",
+            {"tool": step.tool, "args": step.args, "status": "ok"},
+        )
         executed_steps.append(
             StepExecution(
                 tool=step.tool,
@@ -261,12 +279,19 @@ async def _execute_task_with_tools(
     tool_results_payload = [step.model_dump() for step in executed_steps]
 
     # Step 3: Synthesize answer from tool results with schema validation.
-    raw_answer, _ = await synthesize_answer_with_retries(
+    raw_answer, _, answer_usage = await synthesize_answer_with_usage(
         question=question,
         tool_results=tool_results_payload,
         files_touched=files_touched_sorted,
         client=client,
         config=config,
+    )
+    total_prompt_tokens = plan_usage.prompt_tokens + answer_usage.prompt_tokens
+    total_completion_tokens = (
+        plan_usage.completion_tokens + answer_usage.completion_tokens
+    )
+    estimated_cost = estimate_cost_usd(
+        config.profile, total_prompt_tokens, total_completion_tokens
     )
 
     # Step 4: Enforce per-citation path, single-line, read vs. observed, and verbatim evidence_text.
@@ -397,4 +422,7 @@ async def _execute_task_with_tools(
         steps=executed_steps,
         planner_retries=planner_retries,
         proposed_change_id=proposed_change_id,
+        prompt_tokens=total_prompt_tokens,
+        completion_tokens=total_completion_tokens,
+        estimated_cost_usd=estimated_cost,
     )

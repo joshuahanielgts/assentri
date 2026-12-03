@@ -52,3 +52,15 @@ All notable changes to ASSENTRI will be documented in this file, with one entry 
 - Created `backend/app/mcp_client.py` (`McpRepoTools` async context manager over `stdio_client` + `ClientSession`) mirroring `RepoTools` return values, `files_read`/`files_observed`/`files_touched` tracking, and `INFO` logging (`MCP tool call name=<n> ok` / `error=<e>`).
 - Added `Settings.tools_backend` (`ASSENTRI_TOOLS_BACKEND`, `"inprocess"` or `"mcp"`) in `backend/app/config.py` and wired `McpRepoTools` selection into `backend/app/agent.py`.
 - Added `backend/tests/test_mcp.py` verifying parity with `RepoTools`, path traversal rejection over MCP, and agent execution under `ASSENTRI_TOOLS_BACKEND=mcp`.
+
+## Phase 6 — Hardening
+- Added thread-safe local JSONL audit logger (`backend/app/audit.py`, `append_event`) writing to `backend/data/audit.jsonl` (logging a `WARNING` without raising on write failure) for every tool call (`agent.py`), approval/rejection decision (`main.py`), apply, and rollback, with tests in `backend/tests/test_audit.py`.
+- Added token and cost accounting (`backend/app/cost.py`) using `response.usage` when present or `len(text) // 4` fallback, per-profile `PROFILE_TOKEN_PRICES` in `backend/app/config.py` (`local = 0.0`, placeholder estimates with `TODO` markers for `anthropic`/`openai`/`gemini`), and `prompt_tokens`, `completion_tokens`, and `estimated_cost_usd` fields on `AgentResult`, with tests in `backend/tests/test_cost.py`.
+- Verified stale-diff transition guards in `ChangeStore.set_status` and `POST /api/changes/{id}/reject` (`409` on non-pending records) and added regression test `test_rejected_change_excluded_from_pending_and_second_reject_returns_409` in `backend/tests/test_changes_api.py`.
+- Added root launcher script `start.ps1` checking Ollama (`http://127.0.0.1:11434/api/tags`), checking whether port `8000` is already listening (printing owning PID on conflict), starting backend and frontend in separate windows without `shell=true` or `Invoke-Expression`, and printing both URLs.
+- Added `Settings.sandbox` (`ASSENTRI_SANDBOX=off|docker`, default `off`) in `backend/app/config.py`, `build_docker_pytest_argv` in `backend/app/sandbox.py`, and Docker command wiring in `backend/app/verify.py`, with unit tests in `backend/tests/test_verify.py` asserting `--network none` and `--read-only`.
+
+### Known limitations (Phase 6)
+- Docker sandbox live execution (`ASSENTRI_SANDBOX=docker`) is unverified until Docker Desktop is installed; only command construction and flag assertions are covered by unit tests.
+- Non-local token cost prices (`anthropic`, `openai`, `gemini`) in `backend/app/config.py` are rough placeholder estimates marked `TODO` and do not reflect exact per-model provider billing.
+- The audit log (`backend/data/audit.jsonl`) is local-only and append-only without log rotation or remote shipping.

@@ -10,6 +10,7 @@ from pydantic import BaseModel, Field
 
 from app.agent import AgentResult, run_readonly_task
 from app.apply import StaleBaseError, apply_change, restore_backup
+from app.audit import append_event
 from app.changes import (
     ChangeNotFoundError,
     ChangeStatus,
@@ -231,6 +232,10 @@ def approve_change(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     logger.info("Change approved id=%s", record.id)
+    append_event(
+        "approval_decision",
+        {"change_id": record.id, "decision": "approve", "status": record.status},
+    )
 
     try:
         repo = registry.get(record.repo_id)
@@ -252,6 +257,10 @@ def approve_change(
         )
 
     logger.info("Change applied id=%s file=%s", record.id, record.file)
+    append_event(
+        "change_apply",
+        {"change_id": record.id, "repo_id": record.repo_id, "file": record.file},
+    )
     verification = run_verification(repo_root, "pytest")
     logger.info("Verification id=%s returncode=%s", record.id, verification.returncode)
 
@@ -259,6 +268,16 @@ def approve_change(
         restore_backup(repo_root, record.file, apply_res.backup_path)
         record = change_store.set_status(record.id, "rejected", allow_rollback=True)
         logger.info("Change rolled back id=%s", record.id)
+        append_event(
+            "change_rollback",
+            {
+                "change_id": record.id,
+                "repo_id": record.repo_id,
+                "file": record.file,
+                "returncode": verification.returncode,
+                "timed_out": verification.timed_out,
+            },
+        )
         return ApproveResponse(
             change=record,
             applied=True,
@@ -292,4 +311,8 @@ def reject_change(
     except ValueError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from exc
     logger.info("Change rejected id=%s", record.id)
+    append_event(
+        "approval_decision",
+        {"change_id": record.id, "decision": "reject", "status": record.status},
+    )
     return record

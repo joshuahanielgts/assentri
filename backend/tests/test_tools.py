@@ -176,3 +176,15 @@ def test_sha256_of_validates_path_and_hashes_bytes(tmp_path: Path) -> None:
 
     with pytest.raises(PathSecurityError):
         tools.sha256_of("../outside.py")
+
+
+def test_read_file_missing_file_raises_tool_error(tmp_path: Path) -> None:
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    (repo / "present.py").write_text("x = 1\n", encoding="utf-8")
+
+    tools = RepoTools(repo)
+    with pytest.raises(ToolError, match="Path does not exist"):
+        tools.read_file("missing.py", 1, 50)
+
+    assert "missing.py" not in tools.files_touched

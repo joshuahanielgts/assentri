@@ -20,6 +20,23 @@ class ConfigurationError(ValueError):
 
 
 @dataclass(frozen=True)
+class TokenPricing:
+    """Estimated USD cost per 1,000 tokens (non-local rates are TODO placeholders)."""
+
+    prompt_per_1k: float
+    completion_per_1k: float
+
+
+# TODO: Replace placeholder non-local pricing estimates with exact per-model provider rates.
+PROFILE_TOKEN_PRICES: dict[LLMProfileName, TokenPricing] = {
+    "local": TokenPricing(prompt_per_1k=0.0, completion_per_1k=0.0),
+    "anthropic": TokenPricing(prompt_per_1k=0.003, completion_per_1k=0.015),  # TODO: estimated placeholder
+    "openai": TokenPricing(prompt_per_1k=0.00015, completion_per_1k=0.0006),  # TODO: estimated placeholder
+    "gemini": TokenPricing(prompt_per_1k=0.00015, completion_per_1k=0.0006),  # TODO: estimated placeholder
+}
+
+
+@dataclass(frozen=True)
 class ResolvedLLMConfig:
     """Resolved connection parameters for the single OpenAI-compatible client."""
 
@@ -41,6 +58,10 @@ class Settings(BaseSettings):
         default="inprocess",
         validation_alias=AliasChoices("ASSENTRI_TOOLS_BACKEND", "TOOLS_BACKEND", "tools_backend"),
     )
+    sandbox: str = Field(
+        default="off",
+        validation_alias=AliasChoices("ASSENTRI_SANDBOX", "SANDBOX", "sandbox"),
+    )
 
     @field_validator("tools_backend")
     @classmethod
@@ -49,6 +70,16 @@ class Settings(BaseSettings):
         if cleaned not in ("inprocess", "mcp"):
             raise ValueError(
                 f"Unsupported tools_backend '{value}'. Expected 'inprocess' or 'mcp'."
+            )
+        return cleaned
+
+    @field_validator("sandbox")
+    @classmethod
+    def _validate_sandbox(cls, value: str) -> str:
+        cleaned = value.strip().lower()
+        if cleaned not in ("off", "docker"):
+            raise ValueError(
+                f"Unsupported sandbox '{value}'. Expected 'off' or 'docker'."
             )
         return cleaned
 

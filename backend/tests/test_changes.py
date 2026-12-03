@@ -62,3 +62,15 @@ def test_change_store_rollback_transition_only_when_allowed(tmp_path: Path) -> N
 
     with pytest.raises(ValueError, match="not pending"):
         store.set_status(c1.id, "approved", allow_rollback=True)
+
+
+def test_duplicate_pending_proposal_returns_same_record(tmp_path: Path) -> None:
+    store = ChangeStore(tmp_path / "changes.db")
+    diff_text = "--- a/a.py\n+++ b/a.py\n@@ -1 +1 @@\n-1\n+2\n"
+
+    # Create the same proposal twice; the duplicate must return the existing id.
+    first = store.create("repo1", "a.py", diff_text, "sha1")
+    second = store.create("repo1", "a.py", diff_text, "sha1")
+
+    assert second.id == first.id
+    assert len(store.list(status="pending")) == 1

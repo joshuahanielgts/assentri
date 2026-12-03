@@ -88,11 +88,23 @@ class ChangeStore:
         diff: str,
         base_sha256: str,
     ) -> PendingChange:
-        """Create and persist a new pending change record."""
+        """Create and persist a new pending change record, reusing an identical pending proposal."""
         change_id = uuid.uuid4().hex
         now = _utc_now_iso()
         with closing(self._connect()) as conn:
             with conn:
+                existing_row = conn.execute(
+                    """
+                    SELECT id FROM pending_changes
+                    WHERE repo_id=? AND file=? AND diff=? AND base_sha256=? AND status='pending'
+                    LIMIT 1
+                    """,
+                    (repo_id, file, diff, base_sha256),
+                ).fetchone()
+                if existing_row is not None:
+                    existing_record = self.get(existing_row["id"])
+                    assert existing_record is not None
+                    return existing_record
                 conn.execute(
                     """
                     INSERT INTO pending_changes (

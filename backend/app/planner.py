@@ -8,7 +8,8 @@ from openai import AsyncOpenAI
 from pydantic import BaseModel, Field, ValidationError, field_validator
 
 from app.config import ResolvedLLMConfig
-from app.llm import LLMCallError, chat_completion
+from app.cost import TokenUsage
+from app.llm import LLMCallError, chat_completion_with_usage
 
 logger = logging.getLogger("assentri.planner")
 
@@ -113,22 +114,24 @@ If the user asks for a code edit, you may optionally include "proposed_change": 
 If the question asks you to propose, add, change, or fix code, you MUST return a field proposed_change as an object with exactly two keys: "file" (a relative path such as "src/utils.py") and "diff" (a unified diff string). The diff MUST start with the line "--- a/<file>" then "+++ b/<file>" then one or more hunks beginning with "@@". Use \\n between lines. If you cannot produce a valid diff, set proposed_change to null and say so in answer. Never claim a change was made or added; you only propose changes."""
 
 
-async def generate_validated_json_with_retries(
+async def generate_validated_json_with_usage(
     client: AsyncOpenAI,
     config: ResolvedLLMConfig,
     messages: list[dict[str, str]],
     model_cls: type[ModelT],
     *,
     max_tokens: int = 1024,
-) -> tuple[ModelT, int]:
-    """Call the LLM and validate JSON against model_cls, retrying at most once."""
+) -> tuple[ModelT, int, TokenUsage]:
+    """Call the LLM and validate JSON against model_cls, returning model, retry count, and total usage."""
     conversation = list(messages)
     last_raw = ""
     last_error: ValidationError | None = None
+    prompt_tokens = 0
+    completion_tokens = 0
 
     for attempt in range(2):
         try:
-            raw = await chat_completion(
+            raw, call_usage = await chat_completion_with_usage(
                 client,
                 config,
                 conversation,
@@ -136,6 +139,8 @@ async def generate_validated_json_with_retries(
                 max_tokens=max_tokens,
                 temperature=0.0,
             )
+            prompt_tokens += call_usage.prompt_tokens
+            completion_tokens += call_usage.completion_tokens
         except LLMCallError as exc:
             logger.info(
                 "%s attempt %d/2 failed on LLM call: %s",
@@ -153,7 +158,14 @@ async def generate_validated_json_with_retries(
                 model_cls.__name__,
                 attempt + 1,
             )
-            return parsed, attempt
+            return (
+                parsed,
+                attempt,
+                TokenUsage(
+                    prompt_tokens=prompt_tokens,
+                    completion_tokens=completion_tokens,
+                ),
+            )
         except ValidationError as exc:
             last_error = exc
             logger.info(
@@ -179,6 +191,25 @@ async def generate_validated_json_with_retries(
         f"{model_cls.__name__} validation failed after retry: {last_error}\n"
         f"Raw output:\n{last_raw}"
     )
+
+
+async def generate_validated_json_with_retries(
+    client: AsyncOpenAI,
+    config: ResolvedLLMConfig,
+    messages: list[dict[str, str]],
+    model_cls: type[ModelT],
+    *,
+    max_tokens: int = 1024,
+) -> tuple[ModelT, int]:
+    """Call the LLM and validate JSON against model_cls, retrying at most once."""
+    parsed, retries, _ = await generate_validated_json_with_usage(
+        client,
+        config,
+        messages,
+        model_cls,
+        max_tokens=max_tokens,
+    )
+    return parsed, retries
 
 
 async def generate_validated_json(
@@ -233,6 +264,22 @@ def _build_answer_messages(
     ]
 
 
+async def create_plan_with_usage(
+    question: str,
+    repo_name: str,
+    client: AsyncOpenAI,
+    config: ResolvedLLMConfig,
+) -> tuple[Plan, int, TokenUsage]:
+    """Ask the LLM to produce a validated tool execution Plan and return retries and usage."""
+    return await generate_validated_json_with_usage(
+        client,
+        config,
+        _build_plan_messages(question, repo_name),
+        Plan,
+        max_tokens=768,
+    )
+
+
 async def create_plan_with_retries(
     question: str,
     repo_name: str,
@@ -240,13 +287,10 @@ async def create_plan_with_retries(
     config: ResolvedLLMConfig,
 ) -> tuple[Plan, int]:
     """Ask the LLM to produce a validated tool execution Plan and return retry count."""
-    return await generate_validated_json_with_retries(
-        client,
-        config,
-        _build_plan_messages(question, repo_name),
-        Plan,
-        max_tokens=768,
+    plan, retries, _ = await create_plan_with_usage(
+        question, repo_name, client, config
     )
+    return plan, retries
 
 
 async def create_plan(
@@ -260,6 +304,23 @@ async def create_plan(
     return plan
 
 
+async def synthesize_answer_with_usage(
+    question: str,
+    tool_results: list[dict[str, Any]],
+    files_touched: list[str],
+    client: AsyncOpenAI,
+    config: ResolvedLLMConfig,
+) -> tuple[Answer, int, TokenUsage]:
+    """Ask the LLM to answer strictly grounded in tool outputs and return retries and usage."""
+    return await generate_validated_json_with_usage(
+        client,
+        config,
+        _build_answer_messages(question, tool_results, files_touched),
+        Answer,
+        max_tokens=1024,
+    )
+
+
 async def synthesize_answer_with_retries(
     question: str,
     tool_results: list[dict[str, Any]],
@@ -268,13 +329,10 @@ async def synthesize_answer_with_retries(
     config: ResolvedLLMConfig,
 ) -> tuple[Answer, int]:
     """Ask the LLM to answer strictly grounded in tool outputs and return retry count."""
-    return await generate_validated_json_with_retries(
-        client,
-        config,
-        _build_answer_messages(question, tool_results, files_touched),
-        Answer,
-        max_tokens=1024,
+    answer, retries, _ = await synthesize_answer_with_usage(
+        question, tool_results, files_touched, client, config
     )
+    return answer, retries
 
 
 async def synthesize_answer(
